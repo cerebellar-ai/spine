@@ -1368,6 +1368,34 @@ fn show_status(status: &Value, format: Format) {
             format!("{headline} ({conf} confidence)")
         };
         view.property("Improvement", text);
+        if let Some(m) = imp.get("measure").and_then(Value::as_object) {
+            let score =
+                |key: &str| fmt_score(m.get(key).and_then(Value::as_f64).unwrap_or_default());
+            view.property(
+                "Your measure",
+                format!(
+                    "{}: {} with Spine, {} today ({}, {} is better)",
+                    cell(m.get("measures"), "").trim_end_matches('.'),
+                    score("with_spine"),
+                    score("today"),
+                    cell(m.get("unit"), ""),
+                    cell(m.get("better"), "higher"),
+                ),
+            );
+        }
+        match status
+            .pointer("/improvement/checks/your_records")
+            .and_then(Value::as_str)
+        {
+            Some("agrees") => {
+                view.property("Your records", "Checked: Spine's practice matches them")
+            }
+            Some("differs") => view.property(
+                "Your records",
+                "Checked: Spine's practice does not match them",
+            ),
+            _ => {}
+        }
     }
 
     if let Some(serving) = status.get("serving").and_then(Value::as_object) {

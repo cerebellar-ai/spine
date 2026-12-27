@@ -406,6 +406,44 @@ fn has_forbidden_extension(lower: &str) -> bool {
     false
 }
 
+/// A result as the person counts it, beside today's method; None unless every part is there.
+fn own_measure(raw: Option<&Value>) -> Option<Value> {
+    let raw = raw?.as_object()?;
+    let text = |key: &str, limit| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_public_text(s, limit, false))
+    };
+    let mut clean = Map::new();
+    clean.insert("measures".into(), json!(text("measures", 600)?));
+    clean.insert("unit".into(), json!(text("unit", 200)?));
+    let better = raw.get("better").and_then(Value::as_str)?;
+    if !matches!(better, "higher" | "lower") {
+        return None;
+    }
+    clean.insert("better".into(), json!(better));
+    for key in ["with_spine", "today", "difference", "margin"] {
+        clean.insert(key.into(), json!(raw.get(key).and_then(Value::as_f64)?));
+    }
+    Some(Value::Object(clean))
+}
+
+/// What was checked before a result counted.
+fn result_checks(raw: Option<&Value>) -> Option<Value> {
+    let raw = raw?.as_object()?;
+    let one = |key: &str, known: [&str; 3]| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| known.contains(v))
+            .unwrap_or("not_checked")
+            .to_string()
+    };
+    Some(json!({
+        "your_records": one("your_records", ["agrees", "differs", "not_checked"]),
+        "choices": one("choices", ["varied", "always_the_same", "not_checked"]),
+    }))
+}
+
 /// Strict predicate for agent- or system-authored prose shown on public Experience surfaces.
 pub(crate) fn is_safe_public_text(text: &str, limit: usize, allow_newlines: bool) -> bool {
     let trimmed = text.trim();
@@ -762,11 +800,18 @@ pub(crate) fn sanitize_experience_status(raw: &Value) -> Value {
                 300,
                 false,
             );
-            Some(json!({
+            let mut told = json!({
                 "verdict": verdict,
                 "headline": headline,
                 "confidence": confidence,
-            }))
+            });
+            if let Some(measure) = own_measure(imp.get("measure")) {
+                told["measure"] = measure;
+            }
+            if let Some(checks) = result_checks(imp.get("checks")) {
+                told["checks"] = checks;
+            }
+            Some(told)
         });
     clean.insert("improvement".into(), improvement.unwrap_or(Value::Null));
 
@@ -2093,6 +2138,44 @@ mod tests {
         assert!(clean["interface"]["input_schema"].is_object());
         assert!(clean["interface"]["output_schema"].is_null());
         assert_eq!(clean["recent_activity"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_result_is_told_in_the_persons_own_measure() {
+        let measure = json!({
+            "measures": "Koli başına net kazanç", "unit": "TL/koli", "better": "higher",
+            "with_spine": 40.09, "today": 16.03, "difference": 24.06, "margin": 1.03
+        });
+        let told = |measure: &Value, checks: Value| {
+            sanitize_experience_status(&json!({
+                "stage": "ready",
+                "improvement": {"verdict": "improved", "headline": "Beats your current approach.",
+                                "confidence": "high", "measure": measure, "checks": checks}
+            }))["improvement"]
+                .clone()
+        };
+        let clean = told(
+            &measure,
+            json!({"your_records": "agrees", "choices": "varied", "encoder": 4}),
+        );
+        assert_eq!(clean["measure"], measure);
+        assert_eq!(
+            clean["checks"],
+            json!({"your_records": "agrees", "choices": "varied"})
+        );
+        // Internal words, a missing number or another direction: the headline stays, the rest goes.
+        for (key, value) in [
+            ("measures", json!("reward from experience_runtime")),
+            ("today", Value::Null),
+            ("better", json!("sideways")),
+        ] {
+            let mut broken = measure.clone();
+            broken[key] = value;
+            let clean = told(&broken, Value::Null);
+            assert!(clean.get("measure").is_none(), "{key}: {clean}");
+            assert!(clean.get("checks").is_none());
+            assert_eq!(clean["verdict"], "improved");
+        }
     }
 
     #[test]

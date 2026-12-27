@@ -273,6 +273,35 @@ def _sanitize_experience_summary_dict(raw: Any) -> Dict[str, Any]:
     }
 
 
+def _own_measure(raw: Any) -> Optional[Dict[str, Any]]:
+    """A result as the person counts it, beside today's method; None unless every part is there."""
+    if not isinstance(raw, dict) or raw.get("better") not in ("higher", "lower"):
+        return None
+    clean: Dict[str, Any] = {"better": raw["better"]}
+    for key in ("measures", "unit"):
+        text = sanitize_text(raw.get(key), fallback="", limit=600)
+        if not text:
+            return None
+        clean[key] = text
+    for key in ("with_spine", "today", "difference", "margin"):
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        clean[key] = float(value)
+    return clean
+
+
+def _result_checks(raw: Any) -> Optional[Dict[str, str]]:
+    """What was checked before a result counted."""
+    if not isinstance(raw, dict):
+        return None
+    known = {
+        "your_records": ("agrees", "differs"),
+        "choices": ("varied", "always_the_same"),
+    }
+    return {key: raw[key] if raw.get(key) in said else "not_checked" for key, said in known.items()}
+
+
 def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
@@ -283,7 +312,7 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
     )
     summary = sanitize_text(raw.get("summary"), fallback=default_summary_for_stage(stage))
 
-    improvement: Optional[Dict[str, str]] = None
+    improvement: Optional[Dict[str, Any]] = None
     raw_imp = raw.get("improvement")
     if isinstance(raw_imp, dict) and raw_imp.get("verdict") in (
         "improved",
@@ -306,6 +335,11 @@ def _sanitize_experience_status_dict(raw: Any) -> Dict[str, Any]:
             "headline": sanitize_text(raw_imp.get("headline"), fallback=fb_map[verdict]),
             "confidence": confidence,
         }
+        measure, checks = _own_measure(raw_imp.get("measure")), _result_checks(raw_imp.get("checks"))
+        if measure is not None:
+            improvement["measure"] = measure
+        if checks is not None:
+            improvement["checks"] = checks
 
     raw_srv = raw.get("serving") if isinstance(raw.get("serving"), dict) else {}
     srv_status = (
@@ -673,13 +707,23 @@ class Improvement:
     verdict: str
     headline: str
     confidence: str
+    measure: Optional[Dict[str, Any]] = None
+    """The result in your own measure: ``measures``, ``unit``, ``better``, ``with_spine``, ``today``,
+    ``difference`` and ``margin``."""
+    checks: Optional[Dict[str, str]] = None
+    """What was checked before it counted: ``your_records`` and ``choices``."""
 
-    def to_dict(self) -> Dict[str, str]:
-        return {
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
             "verdict": self.verdict,
             "headline": self.headline,
             "confidence": self.confidence,
         }
+        if self.measure is not None:
+            out["measure"] = self.measure
+        if self.checks is not None:
+            out["checks"] = self.checks
+        return out
 
 
 @dataclass(frozen=True)
