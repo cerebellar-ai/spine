@@ -24,6 +24,10 @@ RUN_ID = "33333333-3333-3333-3333-333333333333"
 DECISION_ID = "44444444-4444-4444-4444-444444444444"
 CODE_NAME = "M-v13-moonwalk-exp-midi-tr-3fa9c2"
 MODEL_CODE_NAME = "M-v13-moonwalk-mod-midi-tr-8b01de"
+MEASURE = {
+    "measures": "Koli başına net kazanç", "unit": "TL/koli", "better": "higher",
+    "with_spine": 40.09, "today": 16.03, "difference": 24.06, "margin": 1.03,
+}
 
 
 @pytest.fixture()
@@ -97,6 +101,8 @@ def server() -> Iterator[Tuple[str, List[Tuple[str, str, Any]], Dict[str, Any]]]
                 "verdict": "improved",
                 "headline": "Outperforms your current approach on held-out scenarios.",
                 "confidence": "high",
+                "measure": dict(MEASURE, note="experience_runtime"),
+                "checks": {"your_records": "agrees", "choices": "varied", "encoder": 4},
             },
             "serving": {
                 "live": state["exp_serving_live"],
@@ -773,3 +779,24 @@ def test_code_names_are_optional_and_only_accepted_in_the_exact_shape() -> None:
         dict(base, serving={"live": False, "status": "off", "model_code_name": CODE_NAME})
     )
     assert wrong_kind.model_code_name is None
+
+
+def test_a_result_is_told_in_the_persons_own_measure():
+    def told(**changed):
+        return spine.ExperienceStatus.from_raw({
+            "experience_id": EXPERIENCE_ID, "stage": "ready",
+            "improvement": {
+                "verdict": "improved", "headline": "Beats your current approach.", "confidence": "high",
+                "measure": dict(MEASURE, note="experience_runtime", **changed),
+                "checks": {"your_records": "agrees", "choices": "varied", "encoder": 4},
+            },
+        }).improvement
+
+    clean = told()
+    assert clean.measure == MEASURE
+    assert clean.checks == {"your_records": "agrees", "choices": "varied"}
+    assert clean.to_dict()["measure"] == MEASURE
+    for broken in ({"today": None}, {"better": "sideways"}, {"unit": "loss from experience_runtime"},
+                   {"margin": float("nan")}):
+        assert told(**broken).measure is None, broken
+        assert told(**broken).verdict == "improved"
