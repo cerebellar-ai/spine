@@ -14,12 +14,14 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
+# Nothing by default; the two jobs that write to the release say so.
+permissions: {}
 
 jobs:
   create:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
@@ -35,8 +37,9 @@ jobs:
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ steps.meta.outputs.tag }}
       - name: The tag must match the CLI and SDK versions
         env:
@@ -74,9 +77,12 @@ jobs:
             runner: ubuntu-24.04-arm
             targets: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.create.outputs.tag }}
       - name: Install Rust toolchain and targets
         env:
