@@ -23,6 +23,15 @@ use crate::output::Format;
 
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/cerebellar-ai/spine/releases?per_page=30";
+/// The only hosts the built-in release list is read from, redirects included.
+const RELEASES_HOSTS: &[&str] = &["api.github.com"];
+/// The only hosts its archives and checksums are downloaded from, redirects included.
+const DOWNLOAD_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const LOCK_STALE_SECS: u64 = 10 * 60;
 const USER_AGENT: &str = concat!("spine-cli/", env!("CARGO_PKG_VERSION"));
@@ -150,8 +159,10 @@ pub fn select_latest_release(
             let version = SemVer::parse_release_tag(&release.tag_name)?;
             let archive = release.assets.iter().find(|a| a.name == archive_name)?;
             let checksum = release.assets.iter().find(|a| a.name == checksum_name)?;
-            validate_transport_url(&archive.browser_download_url, allow_loopback).ok()?;
-            validate_transport_url(&checksum.browser_download_url, allow_loopback).ok()?;
+            for asset in [archive, checksum] {
+                validate_transport_url(&asset.browser_download_url, DOWNLOAD_HOSTS, allow_loopback)
+                    .ok()?;
+            }
             Some(ReleaseInfo {
                 version,
                 tag: release.tag_name.clone(),
@@ -691,6 +702,7 @@ fn fetch_latest_release(
 ) -> Result<ReleaseInfo, UpdateError> {
     let body = http_get_bytes(
         releases_url,
+        RELEASES_HOSTS,
         allow_loopback,
         timeouts.connect,
         timeouts.check,
@@ -710,6 +722,7 @@ fn download_verify_and_install(
 ) -> Result<(), UpdateError> {
     let checksum_bytes = http_get_bytes(
         &release.checksum_url,
+        DOWNLOAD_HOSTS,
         allow_loopback,
         timeouts.connect,
         timeouts.check,
@@ -722,6 +735,7 @@ fn download_verify_and_install(
 
     let archive_bytes = http_get_bytes(
         &release.archive_url,
+        DOWNLOAD_HOSTS,
         allow_loopback,
         timeouts.connect,
         timeouts.download,
@@ -744,7 +758,7 @@ pub fn verify_sha256(bytes: &[u8], expected_hash: &[u8; 32]) -> Result<(), Updat
 }
 
 /// Parse a `sha256sum` / `shasum -a 256` checksum document and extract the 32-byte digest
-/// for `expected_filename`.
+/// for `expected_filename`. Lines that give that file different digests are refused.
 pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Result<[u8; 32], UpdateError> {
     let non_empty: Vec<&str> = text
         .lines()
@@ -754,29 +768,29 @@ pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Result<[u8; 32]
     if non_empty.is_empty() {
         return Err(UpdateError::VerificationFailed);
     }
-    let mut matched: Option<&str> = None;
+    let mut matched: Option<[u8; 32]> = None;
     for line in &non_empty {
         let mut parts = line.split_whitespace();
         let Some(hex_part) = parts.next() else {
             continue;
         };
-        match parts.next() {
+        let names_file = match parts.next() {
             Some(file_part) => {
                 let normalized = file_part.trim_start_matches('*').trim_start_matches("./");
-                if normalized == expected_filename {
-                    matched = Some(hex_part);
-                    break;
-                }
+                normalized == expected_filename
             }
-            None if non_empty.len() == 1 => {
-                matched = Some(hex_part);
-                break;
-            }
-            None => {}
+            None => non_empty.len() == 1,
+        };
+        if !names_file {
+            continue;
         }
+        let digest = decode_hex_32(hex_part).ok_or(UpdateError::VerificationFailed)?;
+        if matched.is_some_and(|earlier| earlier != digest) {
+            return Err(UpdateError::VerificationFailed);
+        }
+        matched = Some(digest);
     }
-    let hex_str = matched.ok_or(UpdateError::VerificationFailed)?;
-    decode_hex_32(hex_str).ok_or(UpdateError::VerificationFailed)
+    matched.ok_or(UpdateError::VerificationFailed)
 }
 
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
@@ -1086,6 +1100,7 @@ fn validate_binary(binary_path: &Path, expected_version: SemVer) -> Result<(), U
 
 fn http_get_bytes(
     initial_url: &str,
+    hosts: &[&str],
     allow_loopback: bool,
     connect_timeout: Duration,
     read_timeout: Duration,
@@ -1100,7 +1115,7 @@ fn http_get_bytes(
         .user_agent(USER_AGENT)
         .build();
 
-    let mut current = validate_transport_url(initial_url, allow_loopback)?;
+    let mut current = validate_transport_url(initial_url, hosts, allow_loopback)?;
     for _ in 0..=MAX_REDIRECTS {
         let mut req = agent.get(current.as_str());
         if let Some(accept) = accept {
@@ -1113,11 +1128,7 @@ fn http_get_bytes(
                     let location = response
                         .header("Location")
                         .ok_or(UpdateError::BadResponse)?;
-                    let next = current
-                        .join(location)
-                        .map_err(|_| UpdateError::BadResponse)?;
-                    validate_transport_url(next.as_str(), allow_loopback)?;
-                    current = next;
+                    current = redirect_target(&current, location, hosts, allow_loopback)?;
                     continue;
                 }
                 if !(200..300).contains(&status) {
@@ -1163,13 +1174,41 @@ fn map_http_status(status: u16) -> UpdateError {
     }
 }
 
-fn validate_transport_url(raw: &str, allow_loopback: bool) -> Result<Url, UpdateError> {
+fn redirect_target(
+    current: &Url,
+    location: &str,
+    hosts: &[&str],
+    allow_loopback: bool,
+) -> Result<Url, UpdateError> {
+    let next = current
+        .join(location)
+        .map_err(|_| UpdateError::BadResponse)?;
+    validate_transport_url(next.as_str(), hosts, allow_loopback)
+}
+
+/// Check an address before it is requested. The built-in release list is held to `hosts`.
+/// `allow_loopback` is set only for a list from `SPINE_UPDATE_URL`, which may use any https
+/// host, or http on this machine.
+fn validate_transport_url(
+    raw: &str,
+    hosts: &[&str],
+    allow_loopback: bool,
+) -> Result<Url, UpdateError> {
     let url = Url::parse(raw).map_err(|_| UpdateError::BadResponse)?;
     match url.scheme() {
-        "https" => Ok(url),
+        "https" if allow_loopback || is_plain_address_on(&url, hosts) => Ok(url),
         "http" if allow_loopback && is_loopback(&url) => Ok(url),
         _ => Err(UpdateError::BadResponse),
     }
+}
+
+/// Whether an https address is on one of `hosts`, on port 443, with no user name or password.
+fn is_plain_address_on(url: &Url, hosts: &[&str]) -> bool {
+    // `Url` drops a port that is the scheme's own, so 443 reads as none.
+    url.host_str().is_some_and(|host| hosts.contains(&host))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -1446,7 +1485,7 @@ mod tests {
             },
         ];
 
-        let chosen = select_latest_release(&releases, "aarch64-apple-darwin", false).unwrap();
+        let chosen = select_latest_release(&releases, "aarch64-apple-darwin", true).unwrap();
         assert_eq!(chosen.tag, "v0.10.1");
         assert_eq!(
             chosen.version,
@@ -1519,6 +1558,164 @@ mod tests {
         .unwrap();
         assert_eq!(release.tag, "v0.14.0");
         let _ = handle.join();
+    }
+
+    #[test]
+    fn built_in_addresses_are_held_to_their_hosts() {
+        assert!(validate_transport_url(RELEASES_API_URL, RELEASES_HOSTS, false).is_ok());
+        for address in [
+            "https://github.com/cerebellar-ai/spine/releases/download/v0.14.3/a",
+            "https://github.com:443/a",
+            "https://objects.githubusercontent.com/a?sig=1",
+            "https://release-assets.githubusercontent.com/a?sig=1",
+            "https://github-releases.githubusercontent.com/a?sig=1",
+        ] {
+            assert!(
+                validate_transport_url(address, DOWNLOAD_HOSTS, false).is_ok(),
+                "{address}"
+            );
+            assert_eq!(
+                validate_transport_url(address, RELEASES_HOSTS, false),
+                Err(UpdateError::BadResponse),
+                "{address}"
+            );
+        }
+        for address in [
+            RELEASES_API_URL,
+            "http://github.com/a",
+            "http://127.0.0.1/a",
+            "https://example.com/a",
+            "https://raw.githubusercontent.com/a",
+            "https://github.com.example.com/a",
+            "https://github.com@example.com/a",
+            "https://github.com:8443/a",
+            "https://user@github.com/a",
+            "https://user:password@github.com/a",
+            "https://:password@github.com/a",
+        ] {
+            assert_eq!(
+                validate_transport_url(address, DOWNLOAD_HOSTS, false),
+                Err(UpdateError::BadResponse),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_to_another_host_is_refused_for_the_built_in_list() {
+        let list = Url::parse(RELEASES_API_URL).unwrap();
+        let moved = redirect_target(&list, "/repositories/1/releases", RELEASES_HOSTS, false);
+        assert_eq!(
+            moved.unwrap().as_str(),
+            "https://api.github.com/repositories/1/releases"
+        );
+        for location in [
+            "https://example.com/releases",
+            "//example.com/releases",
+            "https://github.com/releases",
+            "https://api.github.com:8443/releases",
+            "https://user@api.github.com/releases",
+            "http://api.github.com/releases",
+        ] {
+            assert_eq!(
+                redirect_target(&list, location, RELEASES_HOSTS, false),
+                Err(UpdateError::BadResponse),
+                "{location}"
+            );
+        }
+
+        let archive = Url::parse("https://github.com/cerebellar-ai/spine/a").unwrap();
+        let stored = "https://release-assets.githubusercontent.com/a?sig=1";
+        assert!(redirect_target(&archive, stored, DOWNLOAD_HOSTS, false).is_ok());
+        let elsewhere = "https://example.com/a";
+        assert_eq!(
+            redirect_target(&archive, elsewhere, DOWNLOAD_HOSTS, false),
+            Err(UpdateError::BadResponse)
+        );
+        // A person's own mirror may still send its downloads to any https host.
+        assert!(redirect_target(&archive, elsewhere, DOWNLOAD_HOSTS, true).is_ok());
+    }
+
+    /// `.invalid` never resolves, so an address that got past the check would read as `Offline`.
+    #[test]
+    fn a_refused_address_is_never_requested() {
+        let target = "aarch64-apple-darwin";
+        let timeouts = Timeouts::interactive();
+        assert_eq!(
+            fetch_latest_release("https://list.invalid/releases", target, false, timeouts),
+            Err(UpdateError::BadResponse)
+        );
+
+        let release = ReleaseInfo {
+            version: current_version(),
+            tag: format!("v{}", current_version()),
+            archive_name: format!("spine-{target}.tar.gz"),
+            archive_url: "https://github.com/a".into(),
+            checksum_url: "https://assets.invalid/a.sha256".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            download_verify_and_install(&release, &dir.path().join("spine"), false, timeouts),
+            Err(UpdateError::BadResponse)
+        );
+        let listed = [GitHubRelease {
+            tag_name: release.tag.clone(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: release.archive_name.clone(),
+                    browser_download_url: release.archive_url.clone(),
+                },
+                GitHubAsset {
+                    name: format!("{}.sha256", release.archive_name),
+                    browser_download_url: release.checksum_url.clone(),
+                },
+            ],
+        }];
+        assert_eq!(select_latest_release(&listed, target, false), None);
+        assert_eq!(select_latest_release(&listed, target, true), Some(release));
+
+        // The request loop checks where a redirect leads before it follows it.
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let moving = format!("http://{}/releases", server.server_addr());
+        let handle = thread::spawn(move || {
+            let Ok(req) = server.recv() else { return };
+            let header =
+                tiny_http::Header::from_bytes(b"Location", b"http://list.invalid/releases")
+                    .unwrap();
+            let _ = req.respond(tiny_http::Response::empty(302).with_header(header));
+        });
+        assert_eq!(
+            fetch_latest_release(&moving, target, true, timeouts),
+            Err(UpdateError::BadResponse)
+        );
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn a_checksum_file_may_repeat_a_digest_but_not_contradict_it() {
+        let name = "spine-aarch64-apple-darwin.tar.gz";
+        let first = sha256_hex(b"first");
+        let second = sha256_hex(b"second");
+        let expected = decode_hex_32(&first).unwrap();
+
+        let repeated = format!("{first}  {name}\n{}  *./{name}\n", first.to_uppercase());
+        assert_eq!(parse_sha256_file(&repeated, name), Ok(expected));
+        let other_file = format!("{first}  {name}\n{second}  spine-x86_64-apple-darwin.tar.gz\n");
+        assert_eq!(parse_sha256_file(&other_file, name), Ok(expected));
+
+        for contradicting in [
+            format!("{first}  {name}\n{second}  {name}\n"),
+            format!("{first}  {name}\n{first}  {name}\n{second}  *{name}\n"),
+            format!("{first}  {name}\nnot-hex  {name}\n"),
+        ] {
+            assert_eq!(
+                parse_sha256_file(&contradicting, name),
+                Err(UpdateError::VerificationFailed),
+                "{contradicting}"
+            );
+        }
     }
 
     #[test]
