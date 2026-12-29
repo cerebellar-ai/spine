@@ -59,7 +59,7 @@ def _external_base(url: str, label: str) -> str:
     parts = urllib.parse.urlsplit(cleaned)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise SpineError(f"The {label} URL is not valid: {url}")
-    if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS and not parts.hostname.endswith(".localhost"):
+    if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
         raise SpineError(
             f"Refusing to connect to {label} over an unencrypted link; use https"
         )
