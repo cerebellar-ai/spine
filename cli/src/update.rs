@@ -14,11 +14,12 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
-use url::{Host, Url};
+use url::Url;
 
 use crate::cli::Command;
 use crate::config::{Settings, ENV_NO_AUTO_UPDATE};
 use crate::error::CliError;
+use crate::http::is_loopback;
 use crate::output::Format;
 
 pub const RELEASES_API_URL: &str =
@@ -691,7 +692,20 @@ fn run_update_with(
 fn resolve_current_exe() -> Result<PathBuf, UpdateError> {
     let exe = std::env::current_exe()
         .map_err(|e| UpdateError::SwapFailed(format!("Could not locate the spine binary: {e}")))?;
-    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+    resolve_exe(&exe)
+}
+
+/// The real path of the running binary. Once its file was replaced, Linux reports the old path
+/// with ` (deleted)` at the end; an update must not be written to that name, even if it exists.
+fn resolve_exe(exe: &Path) -> Result<PathBuf, UpdateError> {
+    let replaced = exe.to_string_lossy().ends_with(" (deleted)");
+    match fs::canonicalize(exe) {
+        Ok(path) if !replaced => Ok(path),
+        _ => Err(UpdateError::SwapFailed(
+            "Spine was replaced or moved while it was running. Start spine again, then update."
+                .into(),
+        )),
+    }
 }
 
 fn fetch_latest_release(
@@ -758,8 +772,14 @@ pub fn verify_sha256(bytes: &[u8], expected_hash: &[u8; 32]) -> Result<(), Updat
 }
 
 /// Parse a `sha256sum` / `shasum -a 256` checksum document and extract the 32-byte digest
-/// for `expected_filename`. Lines that give that file different digests are refused.
+/// for `expected_filename`. A line is a digest and one file name; only a file of a single line
+/// may leave the name out. Lines that give that file different digests are refused.
 pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Result<[u8; 32], UpdateError> {
+    // `lines` splits at \n and \r\n only; any other line break could hide a second entry.
+    let hidden_breaks = ['\r', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}'];
+    if text.lines().any(|line| line.contains(hidden_breaks)) {
+        return Err(UpdateError::VerificationFailed);
+    }
     let non_empty: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -770,20 +790,20 @@ pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Result<[u8; 32]
     }
     let mut matched: Option<[u8; 32]> = None;
     for line in &non_empty {
-        let mut parts = line.split_whitespace();
-        let Some(hex_part) = parts.next() else {
-            continue;
-        };
-        let names_file = match parts.next() {
-            Some(file_part) => {
-                let normalized = file_part.trim_start_matches('*').trim_start_matches("./");
-                normalized == expected_filename
+        let hex_part = match line.split_once(char::is_whitespace) {
+            Some((hex_part, file_part)) => {
+                let normalized = file_part
+                    .trim_start()
+                    .trim_start_matches('*')
+                    .trim_start_matches("./");
+                if normalized != expected_filename {
+                    continue;
+                }
+                hex_part
             }
-            None => non_empty.len() == 1,
+            None if non_empty.len() == 1 => line,
+            None => return Err(UpdateError::VerificationFailed),
         };
-        if !names_file {
-            continue;
-        }
         let digest = decode_hex_32(hex_part).ok_or(UpdateError::VerificationFailed)?;
         if matched.is_some_and(|earlier| earlier != digest) {
             return Err(UpdateError::VerificationFailed);
@@ -885,7 +905,7 @@ pub fn extract_spine_from_targz(
         if typeflag == b'x' {
             let data = read_entry_vec(&mut stream, size, 64 * 1024)?;
             skip_exact(&mut stream, pad)?;
-            parse_pax_records(&data, &mut pax_path, &mut pax_size);
+            parse_pax_records(&data, &mut pax_path, &mut pax_size)?;
             continue;
         }
         if typeflag == b'L' {
@@ -978,7 +998,7 @@ fn parse_tar_size(field: &[u8]) -> Result<u64, UpdateError> {
     if field.first().is_some_and(|&b| b & 0x80 != 0) {
         let mut value: u64 = u64::from(field[0] & 0x7f);
         for &b in &field[1..] {
-            value = value.checked_shl(8).ok_or(UpdateError::ArchiveInvalid)? | u64::from(b);
+            value = value.checked_mul(256).ok_or(UpdateError::ArchiveInvalid)? | u64::from(b);
         }
         Ok(value)
     } else {
@@ -1028,9 +1048,13 @@ fn skip_exact(reader: &mut impl Read, bytes: u64) -> Result<(), UpdateError> {
     Ok(())
 }
 
-fn parse_pax_records(data: &[u8], pax_path: &mut Option<String>, pax_size: &mut Option<u64>) {
+fn parse_pax_records(
+    data: &[u8],
+    pax_path: &mut Option<String>,
+    pax_size: &mut Option<u64>,
+) -> Result<(), UpdateError> {
     let Ok(text) = std::str::from_utf8(data) else {
-        return;
+        return Ok(());
     };
     let mut rest = text;
     while !rest.is_empty() {
@@ -1055,8 +1079,10 @@ fn parse_pax_records(data: &[u8], pax_path: &mut Option<String>, pax_size: &mut 
                 _ => {}
             }
         }
-        rest = &rest[record_len..];
+        // A length that ends inside a character is no record boundary.
+        rest = rest.get(record_len..).ok_or(UpdateError::ArchiveInvalid)?;
     }
+    Ok(())
 }
 
 fn validate_binary(binary_path: &Path, expected_version: SemVer) -> Result<(), UpdateError> {
@@ -1209,15 +1235,6 @@ fn is_plain_address_on(url: &Url, hosts: &[&str]) -> bool {
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-}
-
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(domain)) => domain == "localhost" || domain.ends_with(".localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
 }
 
 pub fn is_dir_writable(dir: &Path) -> bool {
@@ -1716,6 +1733,103 @@ mod tests {
                 "{contradicting}"
             );
         }
+    }
+
+    #[test]
+    fn a_checksum_line_is_a_digest_and_one_whole_file_name() {
+        let name = "spine-aarch64-apple-darwin.tar.gz";
+        let first = sha256_hex(b"first");
+        let second = sha256_hex(b"second");
+        let expected = decode_hex_32(&first).unwrap();
+
+        for accepted in [
+            format!("{first}\n"),
+            format!("{first}  {name}\r\n"),
+            format!("{first} *{name}\n{second}  {name} (copy)\n"),
+        ] {
+            assert_eq!(
+                parse_sha256_file(&accepted, name),
+                Ok(expected),
+                "{accepted:?}"
+            );
+        }
+        let mut refused = vec![
+            format!("{first}  {name} (copy)\n"),
+            format!("{first}  {name} {second}  {name}\n"),
+            format!("{second}\n{first}  {name}\n"),
+            format!("{first}  {name}\n{second}\n"),
+        ];
+        for line_break in ['\r', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}'] {
+            refused.push(format!("{first}  {name}{line_break}{second}  {name}\n"));
+            refused.push(format!(
+                "{first}  {name}\n{second}  other{line_break}{second}  {name}\n"
+            ));
+        }
+        for text in refused {
+            assert_eq!(
+                parse_sha256_file(&text, name),
+                Err(UpdateError::VerificationFailed),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_http_is_for_localhost_and_loopback_addresses_only() {
+        for address in [
+            "http://localhost:8080/a",
+            "http://127.0.0.1:8080/a",
+            "http://[::1]:8080/a",
+        ] {
+            assert!(
+                validate_transport_url(address, DOWNLOAD_HOSTS, true).is_ok(),
+                "{address}"
+            );
+        }
+        for address in ["http://mirror.localhost/a", "http://example.com/a"] {
+            assert_eq!(
+                validate_transport_url(address, DOWNLOAD_HOSTS, true),
+                Err(UpdateError::BadResponse),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_negative_or_too_large_tar_size_is_a_bad_archive() {
+        assert_eq!(
+            parse_tar_size(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5]),
+            Ok(261)
+        );
+        for field in [[0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5], [0xff; 12]] {
+            assert_eq!(parse_tar_size(&field), Err(UpdateError::ArchiveInvalid));
+        }
+    }
+
+    #[test]
+    fn a_pax_length_that_splits_a_character_is_a_bad_archive() {
+        let mut path = None;
+        let whole = parse_pax_records("11 path=é\n".as_bytes(), &mut path, &mut None);
+        assert_eq!(whole, Ok(()));
+        assert_eq!(path.as_deref(), Some("é"));
+
+        let split = parse_pax_records("4 aé\n".as_bytes(), &mut None, &mut None);
+        assert_eq!(split, Err(UpdateError::ArchiveInvalid));
+    }
+
+    #[test]
+    fn a_binary_replaced_while_running_asks_for_a_new_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("spine");
+        fs::write(&exe, b"new").unwrap();
+        assert_eq!(resolve_exe(&exe), Ok(fs::canonicalize(&exe).unwrap()));
+
+        let replaced = dir.path().join("spine (deleted)");
+        let missing = resolve_exe(&replaced).unwrap_err();
+        assert!(missing.summary().contains("Start spine again"));
+        // An earlier version may have left a file of that name behind.
+        fs::write(&replaced, b"stray").unwrap();
+        assert_eq!(resolve_exe(&replaced), Err(missing));
     }
 
     #[test]
