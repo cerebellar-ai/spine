@@ -1,7 +1,7 @@
 """Always-On Projects & Experiences fluent handles, typed status, and client-side zero-leak gate.
 
 Stdlib-only (Python 3.9+), mirroring the Phase A `/v1/projects/*` and `/v1/experiences/*`
-contract and backend `mythein/opaque.py` as defense-in-depth.
+contract and backend `cerebellar/opaque.py` as defense-in-depth.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ _OPAQUE_INTERNAL = re.compile(
     r"project[_ -]?memory|task[_ -]?memory|sibling[_ -]?experiences|"
     r"resume[_ -]?snapshot(?:_(?:key|sha256))?|resume[_ -]?layout[_ -]?hash|layout[_ -]?hash|"
     r"replaces[_ -]?model[_ -]?id|engine[_ -]?model|endpoint[_ -]?url|endpoint[_ -]?token|"
-    r"mythein[_ -]?agent|training[_ -]?spine[_ -]?engine|"
+    r"cerebellar[_-]agent|training[_ -]?spine[_ -]?engine|"
     r"postgres(?:ql)?|alembic|fastapi|uvicorn|pydantic|sqlalchemy|"
     r"spatial\.so|abi[_ -]?[0-9]+|"
     r"localhost:[0-9]+|(?:[0-9]{1,3}\.){3}[0-9]{1,3}"

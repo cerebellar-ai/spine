@@ -1,7 +1,7 @@
 //! Client-side zero-leak boundary, opaque response allowlists, and stateful `decide`
 //! input validation shared by CLI commands, `spine mcp`, and the TUI.
 //!
-//! Mirrors backend `mythein/opaque.py` as defense-in-depth: structural allowlists are
+//! Mirrors backend `cerebellar/opaque.py` as defense-in-depth: structural allowlists are
 //! layer 1 and NFKC-normalized denylist/template fallbacks are layer 2. User-authored
 //! text (`project.name`, `project.summary`, `project.context`, `experience.name`,
 //! `update.message`, and user activity entries) is preserved untouched.
@@ -145,9 +145,11 @@ const FORBIDDEN_PHRASES: &[&str] = &[
     "engine_model",
     "endpoint_url",
     "endpoint_token",
-    "mythein_agent",
     "training_spine_engine",
 ];
+
+/// The internal program. "Cerebellar agent", in two words, is the company's name and may be shown.
+const INTERNAL_PROGRAM: &str = "cerebellar_agent";
 
 const FORBIDDEN_WORDS: &[&str] = &[
     "device",
@@ -311,6 +313,7 @@ pub(crate) fn contains_forbidden(text: &str) -> bool {
     if FORBIDDEN_PHRASES
         .iter()
         .any(|p| contains_bounded_phrase(&underscored, p))
+        || contains_bounded_phrase(&lower.replace('-', "_"), INTERNAL_PROGRAM)
     {
         return true;
     }
@@ -1939,9 +1942,9 @@ mod tests {
     #[test]
     fn internal_names_stay_hidden_and_the_public_name_is_shown() {
         for internal in [
-            "mythein_agent",
-            "the Mythein agent stopped",
-            "mythein-agent",
+            "cerebellar_agent",
+            "the cerebellar-agent stopped",
+            "cerebellar-agent",
             "training_spine_engine",
         ] {
             assert!(contains_forbidden(internal), "{internal:?} is shown");

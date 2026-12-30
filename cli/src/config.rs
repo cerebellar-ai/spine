@@ -224,17 +224,17 @@ mod tests {
     }
 
     #[test]
-    fn addresses_from_before_the_rename_are_used_as_the_user_set_them() {
+    fn addresses_are_used_as_the_user_set_them() {
         let s = settings(
             &[
-                (ENV_BASE_URL, "https://api.mythein.com"),
-                (ENV_CONSOLE_URL, "https://mythein.com/"),
+                (ENV_BASE_URL, "https://api.example.test"),
+                (ENV_CONSOLE_URL, "https://example.test/"),
             ],
             None,
         );
-        assert_eq!(s.base_url, "https://api.mythein.com");
-        assert_eq!(s.api_keys_url(), "https://mythein.com/platform/keys");
-        assert_eq!(s.terms_url(), "https://mythein.com/terms");
+        assert_eq!(s.base_url, "https://api.example.test");
+        assert_eq!(s.api_keys_url(), "https://example.test/platform/keys");
+        assert_eq!(s.terms_url(), "https://example.test/terms");
     }
 
     #[test]

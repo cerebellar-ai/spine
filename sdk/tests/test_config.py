@@ -26,13 +26,13 @@ def test_empty_values_count_as_unset(monkeypatch: pytest.MonkeyPatch, empty: str
     assert resolve_base_url(empty) == DEFAULT_BASE_URL
 
 
-def test_the_address_from_before_the_rename_is_used_as_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SPINE_BASE_URL", "https://api.mythein.com")
-    assert resolve_base_url() == "https://api.mythein.com"
+def test_another_address_is_used_as_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_BASE_URL", "https://api.example.test")
+    assert resolve_base_url() == "https://api.example.test"
 
 
 @pytest.mark.parametrize(
-    "internal", ["mythein_agent", "the Mythein agent stopped", "mythein-agent", "training_spine_engine"]
+    "internal", ["cerebellar_agent", "the cerebellar-agent stopped", "cerebellar-agent", "training_spine_engine"]
 )
 def test_internal_names_stay_hidden(internal: str) -> None:
     assert contains_forbidden(internal)
