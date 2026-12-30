@@ -24,7 +24,7 @@ The command-line tool, on macOS and Linux (Apple silicon, Intel, and ARM):
 curl -fsSL https://raw.githubusercontent.com/cerebellar-ai/spine/main/install.sh | sh
 ```
 
-The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.4`) for a specific release.
+The script downloads the `spine` binary for your machine from this repository's [releases](https://github.com/cerebellar-ai/spine/releases), verifies its published SHA-256 checksum, and installs it to `~/.local/bin`. Set `SPINE_INSTALL_DIR` for another directory and `SPINE_VERSION` (for example `0.14.5`) for a specific release.
 
 The Python SDK requires Python 3.9 or newer and has zero dependencies:
 
@@ -32,7 +32,7 @@ The Python SDK requires Python 3.9 or newer and has zero dependencies:
 pip install "git+https://github.com/cerebellar-ai/spine.git#subdirectory=sdk"
 ```
 
-The package is `cerebellar-spine`, imported as `spine`. Up to 0.13.5 it was called `mythein-spine`: if you have that one, remove it first with `pip uninstall mythein-spine`, and write the new name in your requirements files.
+The package is `cerebellar-spine`, imported as `spine`.
 
 Sign in and verify access:
 

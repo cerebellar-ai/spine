@@ -1515,27 +1515,25 @@ mod tests {
     }
 
     #[test]
-    fn release_downloads_are_accepted_from_the_new_and_the_old_organisation() {
+    fn release_downloads_are_accepted_from_our_organisation() {
         assert!(RELEASES_API_URL.contains("/repos/cerebellar-ai/spine/"));
-        for organisation in ["cerebellar-ai", "mythein"] {
-            let base = format!("https://github.com/{organisation}/spine/releases/download/v0.14.0");
-            let releases = [GitHubRelease {
-                tag_name: "v0.14.0".into(),
-                draft: false,
-                prerelease: false,
-                assets: [
-                    "spine-aarch64-apple-darwin.tar.gz",
-                    "spine-aarch64-apple-darwin.tar.gz.sha256",
-                ]
-                .map(|name| GitHubAsset {
-                    name: name.into(),
-                    browser_download_url: format!("{base}/{name}"),
-                })
-                .to_vec(),
-            }];
-            let chosen = select_latest_release(&releases, "aarch64-apple-darwin", false).unwrap();
-            assert!(chosen.archive_url.starts_with(&base));
-        }
+        let base = "https://github.com/cerebellar-ai/spine/releases/download/v0.14.0";
+        let releases = [GitHubRelease {
+            tag_name: "v0.14.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: [
+                "spine-aarch64-apple-darwin.tar.gz",
+                "spine-aarch64-apple-darwin.tar.gz.sha256",
+            ]
+            .map(|name| GitHubAsset {
+                name: name.into(),
+                browser_download_url: format!("{base}/{name}"),
+            })
+            .to_vec(),
+        }];
+        let chosen = select_latest_release(&releases, "aarch64-apple-darwin", false).unwrap();
+        assert!(chosen.archive_url.starts_with(base));
     }
 
     /// GitHub answers a renamed repository's old path with 301 to
@@ -1556,7 +1554,7 @@ mod tests {
         let handle = thread::spawn(move || {
             for _ in 0..2 {
                 let Ok(req) = server.recv() else { break };
-                if req.url().starts_with("/repos/mythein/spine/") {
+                if req.url().starts_with("/repos/cerebellar-ai/spine/") {
                     let header =
                         tiny_http::Header::from_bytes(b"Location", moved.as_bytes()).unwrap();
                     let _ = req.respond(tiny_http::Response::empty(301).with_header(header));
@@ -1567,7 +1565,7 @@ mod tests {
         });
 
         let release = fetch_latest_release(
-            &format!("{base}/repos/mythein/spine/releases?per_page=30"),
+            &format!("{base}/repos/cerebellar-ai/spine/releases?per_page=30"),
             "aarch64-apple-darwin",
             true,
             Timeouts::interactive(),
